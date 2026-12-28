@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebSIG Thiès Nord — Dépôts sauvages</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    #map { height: 78vh; }
+    .legend { background: #fff; padding: 8px 10px; border-radius: 6px; box-shadow: 0 1px 5px rgba(0,0,0,.4); font-size: 13px; }
+    .legend i { width: 14px; height: 14px; float: left; margin-right: 6px; border-radius: 50%; }
+    .popup-photo { max-width: 200px; }
+  </style>
+</head>
+<body>
+<nav class="navbar navbar-dark bg-success">
+  <div class="container-fluid">
+    <span class="navbar-brand">🌍 WebSIG Thiès Nord — Signalement des dépôts sauvages</span>
+    <span class="text-white small">Licence 3 Géomatique · UIDT</span>
+  </div>
+</nav>
+
+<div class="container-fluid mt-2">
+  <div class="row">
+    <div class="col-md-3 mb-2">
+      <div class="card">
+        <div class="card-header fw-bold">Recherche et filtres</div>
+        <div class="card-body">
+          <label class="form-label">Statut</label>
+          <select id="filtre-statut" class="form-select mb-2">
+            <option value="">Tous les statuts</option>
+            {% for valeur, libelle in statuts %}
+            <option value="{{ valeur }}">{{ libelle }}</option>
+            {% endfor %}
+          </select>
+          <label class="form-label">Type de dépôt</label>
+          <select id="filtre-type" class="form-select mb-2">
+            <option value="">Tous les types</option>
+            {% for valeur, libelle in types %}
+            <option value="{{ valeur }}">{{ libelle }}</option>
+            {% endfor %}
+          </select>
+          <label class="form-label">Quartier</label>
+          <select id="filtre-quartier" class="form-select mb-3">
+            <option value="">Tous les quartiers</option>
+            {% for q in quartiers %}
+            <option value="{{ q.pk }}">{{ q.nom }}</option>
+            {% endfor %}
+          </select>
+          <button id="btn-filtrer" class="btn btn-success w-100">Appliquer les filtres</button>
+          <hr>
+          <a href="/signaler/" class="btn btn-outline-success w-100 mb-2">
+            ➕ Signaler un dépôt sauvage
+          </a>
+          <a href="/tableau-de-bord/" class="btn btn-outline-primary w-100">
+            📊 Tableau de bord statistique
+          </a>
+          <p id="compteur" class="small mt-2 mb-0"></p>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-9">
+      <div id="map"></div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  // Carte centrée sur Thiès Nord (localhost: latitude, longitude)
+  // Départ au zoom 13 (toute la commune visible large, cadre plein grâce à
+  // l'image satellite locale étendue bien au-delà de la commune). Native max locale = 15.
+  const map = L.map("map", { maxZoom: 18, minZoom: 0 }).setView([{{ centre_lat }}, {{ centre_lon }}], 13);
+
+  // Fond de carte retenu : image satellite LOCALE de Thiès Nord (assemblée
+  // une fois depuis Esri World Imagery, servie par Django — aucun appel externe).
+  // Les tuiles en ligne ont été retirées : tile.openstreetmap.org répond
+  // « 403 Access blocked » et CARTO/Esri en ligne « API key required »
+  // dans ce navigateur. Le crédit OpenStreetMap reste dû pour les DONNÉES
+  // (limites, quartiers, voirie), pas pour les tuiles.
+  const fondLocal = L.imageOverlay("/static/img/fond_thies_nord_z15.jpg",
+    [[14.743011, -16.995850], [14.891705, -16.842041]],
+    { attribution: "Fond satellite local Thiès Nord (Esri World Imagery) · Données © OpenStreetMap contributors" }
+  );
+  // (Le fond local n'est pas ajouté par défaut : il est activable dans les couches.)
+  // Fond OpenStreetMap (exigé par le sujet) : activable dans le contrôle des
+  // couches. Attention : depuis ce poste, tile.openstreetmap.org répond
+  // « 403 Access blocked » dans le navigateur ; le fond local reste le défaut.
+  // Tuiles OSM via le proxy Django /tuiles/... (le serveur OSM bloque
+  // les requêtes directes du navigateur en 403 sur ce poste).
+  const osm = L.tileLayer("/tuiles/{z}/{x}/{y}.png", {
+    attribution: "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors",
+    maxZoom: 19
+  });
+
+  // Satellite Esri en ligne (code fourni par le groupe), adapté à Thiès :
+  // vérifié par téléchargement direct — Esri n'a de vraies images que
+  // jusqu'au zoom 17 ici ; dès le zoom 18, le serveur renvoie une tuile
+  // grise « Map data not yet available ». maxNativeZoom: 17 => Leaflet
+  // réutilise et agrandit les tuiles du zoom 17 (zoom possible jusqu'à 18,
+  // sans grisés, mais netteté moindre au-delà de 17).
+  const satellite = L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    { maxNativeZoom: 17, maxZoom: 18, attribution: 'Tiles © Esri' }
+  ).addTo(map);
+
+  // Zoom selon le fond actif : image locale = 13→15 (sa résolution native,
+  // jamais agrandie donc jamais floue) ; tuiles en ligne = zoom libre.
+  map.on("baselayerchange", function (e) {
+    if (e.layer === satellite) {
+      map.setMaxZoom(18); map.setMinZoom(0); map.setMaxBounds(null);
+    } else if (e.layer === osm) {
+      map.setMaxZoom(18); map.setMinZoom(0); map.setMaxBounds(null);
+    } else {
+      map.setMaxZoom(15); map.setMinZoom(13);
+      map.setMaxBounds(fondLocal.getBounds().pad(0.02));
+    }
+  });
+
+  // Couleur selon le statut (style dynamique — TD Leaflet)
+  const COULEURS = {
+    signale: "#d73027",
+    verifie: "#fc8d59",
+    en_cours: "#4575b4",
+    resolu: "#1a9850"
+  };
+
+  // Points de signalement MASQUÉS pour le moment (demande du groupe) :
+  // la couche n'est pas ajoutée à la carte par défaut. Les données restent
+  // en base ; réactiver en cochant « Signalements » dans le contrôle des couches.
+  const coucheSignalements = L.layerGroup();
+
+  async function chargerSignalements() {
+    const params = new URLSearchParams();
+    const statut = document.getElementById("filtre-statut").value;
+    const type = document.getElementById("filtre-type").value;
+    const quartier = document.getElementById("filtre-quartier").value;
+    if (statut) params.set("statut", statut);
+    if (type) params.set("type_depot", type);
+    if (quartier) params.set("quartier", quartier);
+
+    const reponse = await fetch("/signalements.geojson?" + params.toString());
+    const data = await reponse.json();
+
+    coucheSignalements.clearLayers();
+    L.geoJSON(data, {
+      pointToLayer: function (feature, latlng) {
+        return L.circleMarker(latlng, {
+          radius: 9,
+          color: "#fff",
+          weight: 2,
+          fillColor: COULEURS[feature.properties.statut] || "#333",
+          fillOpacity: 0.9
+        });
+      },
+      onEachFeature: function (feature, layer) {
+        const p = feature.properties;
+        let html = "<b>" + p.type_libelle + "</b><br>" +
+                   "Statut : " + p.statut_libelle + "<br>" +
+                   (p.quartier ? "Quartier : " + p.quartier + "<br>" : "") +
+                   "Signalé le " + p.date + "<br>";
+        if (p.description) html += "<i>" + p.description + "</i><br>";
+        if (p.photo) html += '<img class="popup-photo" src="' + p.photo + '"><br>';
+        html += '<a href="' + p.detail_url + '">Voir la fiche complète</a>';
+        layer.bindPopup(html);
+      }
+    }).addTo(coucheSignalements);
+
+    document.getElementById("compteur").textContent =
+      data.features.length + " signalement(s) affiché(s)";
+  }
+
+  chargerSignalements();
+  document.getElementById("btn-filtrer").addEventListener("click", chargerSignalements);
+
+  // Couches administratives (chargées à la demande)
+  async function chargerCouche(url, options) {
+    const reponse = await fetch(url);
+    return L.geoJSON(await reponse.json(), options);
+  }
+  const coucheLimite = L.layerGroup();
+  const coucheQuartiers = L.layerGroup();
+  const coucheVoirie = L.layerGroup();
+  chargerCouche("/limite.geojson", { style: { color: "red", weight: 3, fillOpacity: 0.08 } })
+    .then(l => l.addTo(coucheLimite));
+  chargerCouche("/quartiers.geojson", {
+    onEachFeature: (f, l) => l.bindPopup("<b>Quartier : </b>" + f.properties.nom)
+  }).then(l => l.addTo(coucheQuartiers));
+  chargerCouche("/voirie.geojson", { style: { color: "#888", weight: 1, opacity: 0.5 } })
+    .then(l => l.addTo(coucheVoirie));
+
+  // Contrôle des couches : fonds de carte + overlays
+  L.control.layers(
+    { "Satellite local (Thiès Nord)": fondLocal, "OpenStreetMap": osm, "Satellite (Esri)": satellite },
+    {
+      "Signalements": coucheSignalements,
+      "Limite de Thiès Nord": coucheLimite,
+      "Quartiers": coucheQuartiers,
+      "Voirie": coucheVoirie
+    }
+  ).addTo(map);
+
+  // Légende dynamique par statut (TD Leaflet)
+  const legende = L.control({ position: "bottomleft" });
+  legende.onAdd = function () {
+    const div = L.DomUtil.create("div", "legend");
+    div.innerHTML = "<b>Légende — Statut</b><br>";
+    const libelles = { signale: "Signalé", verifie: "Vérifié", en_cours: "En traitement", resolu: "Résolu" };
+    for (const cle in COULEURS) {
+      div.innerHTML += '<i style="background:' + COULEURS[cle] + '"></i>' + libelles[cle] + "<br>";
+    }
+    return div;
+  };
+  legende.addTo(map);
+  L.control.scale({ imperial: false }).addTo(map);
+</script>
+</body>
+</html>

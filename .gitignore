@@ -1,0 +1,11 @@
+mon_env/
+__pycache__/
+*.py[cod]
+.env
+db.sqlite3
+media/photos/
+staticfiles/
+.venv/
+# Images satellites non utilisées (seule fond_thies_nord_z15.jpg sert à la carte)
+static/img/fond_thies_nord_z14.jpg
+static/img/fond_thies_nord_z16.jpg
